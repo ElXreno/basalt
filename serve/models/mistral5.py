@@ -179,10 +179,16 @@ class Mistral5Template:
                         data(json.dumps(_arguments(f.get("arguments", {})), ensure_ascii=False))
                 ctl(EOS)
             elif role == "tool":
+                deferred = m.get("_deferred_tools")
+                if deferred:
+                    ctl(TOOLS)
+                    data(json.dumps([_tool(t) for t in deferred], ensure_ascii=False))
+                    ctl(TOOLS_END)
                 ctl(RESULTS)
-                for p in _text(m.get("content")):
+                body = m.get("_deferred_content") if deferred else m.get("content")
+                for p in _text(body):
                     if p is None:
-                        ctl(IMAGE)               # a picture in a result keeps its place
+                        ctl(IMAGE)
                     else:
                         data(p)
                 ctl(RESULTS_END)

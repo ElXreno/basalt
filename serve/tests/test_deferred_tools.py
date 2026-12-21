@@ -7,6 +7,7 @@ from unittest.mock import patch
 from serve.api.grammar import grammar_spec
 from serve.engine.mock import MockEngine
 from serve.frontend import anthropic_to_messages, forced_call
+from serve.models.mistral5 import Mistral5
 from serve.models.museglimmer import MuseGlimmer
 from serve.models.qwen4 import Qwen4
 from serve.service import Service
@@ -34,7 +35,7 @@ class DeferredTools(unittest.TestCase):
     def test_search_keeps_the_prompt_prefix_and_adds_the_schemas_at_the_result(self):
         first = EAGER + [{"name": "DeferredToolPlaceholder", "defer_loading": True}]
         history = result([ref("TaskUpdate"), ref("TaskCreate")])
-        for dialect, source in ((MuseGlimmer(), TEMPLATE), (Qwen4(), "")):
+        for dialect, source in ((MuseGlimmer(), TEMPLATE), (Qwen4(), ""), (Mistral5(), "")):
             with self.subTest(dialect=dialect.name):
                 tok = ByteTokenizer()
                 svc = Service(MockEngine(tok, "ok"), tok, dialect.template(source), dialect=dialect)
@@ -91,3 +92,15 @@ class DeferredTools(unittest.TestCase):
             anthropic_to_messages(req)
             with self.assertRaisesRegex(ValueError, "tool_reference"):
                 anthropic_to_messages(dict(req, messages=history + history[1:]))
+
+    def test_mistral5_deferred_tools_render_available_tools_before_results(self):
+        history = result([ref("TaskUpdate"), ref("TaskCreate")])
+        tok = ByteTokenizer()
+        dialect = Mistral5()
+        svc = Service(MockEngine(tok, "ok"), tok, dialect.template(""), dialect=dialect)
+        m, t, kw = anthropic_to_messages({"messages": history, "tools": EAGER + DEFERRED})
+        rendered, _, _ = svc.render_text(m, t, kw)
+        tail = rendered.split("</s>", 1)[1]
+        self.assertTrue(tail.startswith("[AVAILABLE_TOOLS]"))
+        self.assertIn('{"type": "function", "function": {"name": "TaskUpdate"', tail)
+        self.assertIn('[/AVAILABLE_TOOLS][TOOL_RESULTS]Loaded tools: TaskUpdate, TaskCreate[/TOOL_RESULTS]', tail)

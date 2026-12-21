@@ -805,30 +805,48 @@ class ToolsWithDeferred(list):
         self._by_name = {t["name"]: t for t in deferred}
         self._remaining = MAX_TOOL_REFERENCE_BYTES
 
-    def result(self, content):
+    def result(self, content, loaded: list[dict] | None = None, summary: list | None = None):
         """Replace adjacent tool references with the definitions the search found, in result order."""
         if isinstance(content, dict):
             content = [content]
         if not isinstance(content, list):
-            return _parts_of(content)
+            parts = _parts_of(content)
+            if summary is not None:
+                summary.append(parts)
+            return parts
         out = []
+        brief = []
+        seen = set()
         for refs, group in groupby(content, lambda p: isinstance(p, dict) and p.get("type") == "tool_reference"):
             if not refs:
-                out.extend(group)
+                items = list(group)
+                out.extend(items)
+                if summary is not None:
+                    brief.extend(items)
                 continue
             found = []
+            names = []
             for part in group:
                 name = part.get("tool_name")
                 if not isinstance(name, str) or name not in self._by_name:
                     continue
-                # A short request can name the same large schema many times. Bound it before joining the result.
-                text = json.dumps(self._by_name[name], ensure_ascii=False)
-                self._remaining -= len(text.encode("utf-8")) + 2   # brackets or separator
+                tool = self._by_name[name]
+                text = json.dumps(tool, ensure_ascii=False)
+                self._remaining -= len(text.encode("utf-8")) + 2
                 if self._remaining < 0:
                     raise ValueError("tool_reference blocks expand to too much text")
                 found.append(text)
+                if name not in seen:
+                    seen.add(name)
+                    names.append(name)
+                    if loaded is not None:
+                        loaded.append(tool)
             if found:
                 out.append({"type": "text", "text": "[" + ", ".join(found) + "]"})
+            if names and summary is not None:
+                brief.append({"type": "text", "text": "Loaded tools: " + ", ".join(names)})
+        if summary is not None:
+            summary.append(_parts_of(brief))
         return _parts_of(out)
 
 
@@ -880,8 +898,18 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True,
                 calls.append({"function": {"name": block.get("name"), "arguments": block.get("input") or {}},
                               "_call_id": block.get("id")})
             elif kind == "tool_result":
-                messages.append({"role": "tool", "content": tool_result(block.get("content")),
-                                 "_call_id": block.get("tool_use_id")})
+                if deferred:
+                    loaded: list[dict] = []
+                    summary: list = []
+                    msg = {"role": "tool", "content": tools.result(block.get("content"), loaded, summary),
+                           "_call_id": block.get("tool_use_id")}
+                    if loaded:
+                        msg["_deferred_tools"] = loaded
+                        msg["_deferred_content"] = summary[0]
+                    messages.append(msg)
+                else:
+                    messages.append({"role": "tool", "content": tool_result(block.get("content")),
+                                     "_call_id": block.get("tool_use_id")})
         if parts or calls or reasoning:
             out = {"role": role, "content": _parts_of(parts)}
             if reasoning:
