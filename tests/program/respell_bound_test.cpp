@@ -7,6 +7,7 @@
 #include "basalt/core/conversation_cache.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,10 @@ struct FakeSession final : basalt::model::ModelSession {
 
 struct TestRuntime final : Runtime {
     FakeSession sess{};
+    bool share_cells = true;
+    bool copy_checkpoints = true;
+    bool copy_ok = true;
+    bool solo0 = false;
     TestRuntime(basalt::program::CommonOptions& opts, basalt::core::ModelFile& mf,
                 std::string& err_s, const int64_t& nv,
                 std::optional<basalt::program::grammar::PackVocab>& pv)
@@ -42,7 +47,10 @@ struct TestRuntime final : Runtime {
     bool copy_from_slot(int, const ConvCheckpoint*, std::string&) override { return false; }
     int64_t slot_context(int) const override { return 4096; }
     bool copy_to_slot(int, const std::vector<int32_t>&, std::string&) override { return false; }
-    bool slot0_solo() const override { return false; }
+    bool slots_share_cells() const override { return share_cells; }
+    bool slots_copy_checkpoints() const override { return copy_checkpoints; }
+    bool slot_copy_possible(int, int64_t) override { return copy_ok; }
+    bool slot0_solo() const override { return solo0; }
     void enc_command(const std::string&) override {}
     size_t spill_to_disk(bool, size_t) override { return 0; }
     bool park_idle_engine(std::string&) override { return false; }
@@ -58,6 +66,9 @@ struct TestRequest final : Request {
     using Request::ids32;
     using Request::n;
     using Request::max_new;
+    using Request::own_slot;
+    using Request::in_slot;
+    using Request::solo_book;
     Flow prepare_image() override { return Flow::proceed; }
     Flow decode() override { return Flow::proceed; }
     Flow set_sampling() override { return Flow::proceed; }
@@ -143,6 +154,111 @@ int main() {
         h.rt.live = {10, 11, 1, 2};
         h.req.respell_prompt();
         CHECK(h.req.n == 6);
+    }
+    {
+        Harness h({10, 11, 3, 4, 5}, 7);
+        h.rt.live_ok = false;
+        h.rt.share_cells = false;
+        h.rt.copy_checkpoints = true;
+        h.rt.bs.resize(2);
+        h.req.own_slot = 0;
+        h.rt.bs[1].active = true;
+        h.rt.bs[1].cvec = false;
+        ConvCheckpoint ck;
+        ck.source = ConvCheckpoint::kTurnEnd;
+        ck.ids = {10, 11, 1, 2, 4};
+        h.rt.bs[1].checks.push_back(ck);
+        h.req.respell_prompt();
+        CHECK(h.req.n == 6);
+        CHECK(h.rt.cur == std::vector<int64_t>({10, 11, 1, 2, 4, 5}));
+    }
+    {
+        Harness h({10, 11, 3, 4, 5}, 7);
+        h.rt.live_ok = false;
+        h.rt.share_cells = false;
+        h.rt.copy_checkpoints = true;
+        h.rt.copy_ok = false;
+        h.rt.bs.resize(2);
+        h.req.own_slot = 0;
+        h.rt.bs[1].active = true;
+        ConvCheckpoint ck;
+        ck.source = ConvCheckpoint::kTurnEnd;
+        ck.ids = {10, 11, 1, 2, 4};
+        h.rt.bs[1].checks.push_back(ck);
+        h.req.respell_prompt();
+        CHECK(h.req.n == 5);
+        CHECK(h.rt.cur == std::vector<int64_t>({10, 11, 3, 4, 5}));
+    }
+    {
+        Harness h({10, 11, 3, 4, 5}, 7);
+        h.rt.live_ok = false;
+        h.rt.share_cells = false;
+        h.rt.copy_checkpoints = true;
+        h.rt.solo0 = true;
+        h.rt.bs.resize(2);
+        h.req.own_slot = 1;
+        h.req.in_slot = true;
+        h.req.solo_book.cvec = false;
+        ConvCheckpoint ck;
+        ck.source = ConvCheckpoint::kTurnEnd;
+        ck.ids = {10, 11, 1, 2, 4};
+        h.req.solo_book.checks.push_back(ck);
+        h.req.respell_prompt();
+        CHECK(h.req.n == 6);
+        CHECK(h.rt.cur == std::vector<int64_t>({10, 11, 1, 2, 4, 5}));
+    }
+    {
+        Harness h({10, 11, 3, 4, 5}, 7);
+        h.rt.live_ok = false;
+        using basalt::core::ConversationCheckpoint;
+        using basalt::core::SavedConversation;
+        SavedConversation s;
+        s.live.ids = {10, 11, 1, 2, 4, 6};
+        s.live.state_a.resize(64, 7);
+        s.cvec = false;
+        ConversationCheckpoint turn;
+        turn.source = ConversationCheckpoint::kTurnEnd;
+        turn.ids = {10, 11, 1, 2, 4};
+        turn.state_a.resize(64, 7);
+        s.checkpoints = {turn};
+        h.rt.conversations->put(std::move(s));
+        h.req.respell_prompt();
+        CHECK(h.req.n == 6);
+        CHECK(h.rt.cur == std::vector<int64_t>({10, 11, 1, 2, 4, 5}));
+    }
+    {
+        std::error_code ec;
+        auto base = std::filesystem::temp_directory_path(ec);
+        if (ec || std::filesystem::space(base, ec).available < (5ULL << 30)) base = std::filesystem::current_path(ec);
+        const auto dir = base / "basalt_respell_disk_ckpt_test";
+        std::filesystem::remove_all(dir, ec);
+        {
+            Harness h({10, 11, 3, 4, 5}, 7);
+            h.rt.live_ok = false;
+            std::string derr;
+            CHECK(h.rt.disk.open(dir.string(), 0x12345678ULL, 64ULL << 20, derr));
+            using basalt::core::ConversationCheckpoint;
+            using basalt::core::SavedConversation;
+            SavedConversation s;
+            s.live.ids = {10, 11, 1, 2, 4, 6};
+            s.live.state_a.resize(64, 7);
+            s.cvec = false;
+            ConversationCheckpoint turn1;
+            turn1.source = ConversationCheckpoint::kTurnEnd;
+            turn1.ids = {10, 11, 1, 2, 4};
+            turn1.state_a.resize(64, 7);
+            ConversationCheckpoint turn2;
+            turn2.source = ConversationCheckpoint::kTurnEnd;
+            turn2.ids = {10, 11, 1, 2, 4, 6};
+            turn2.state_a.resize(64, 7);
+            s.checkpoints = {turn1, turn2};
+            CHECK(h.rt.disk.put(std::move(s), 64ULL << 20));
+            h.rt.disk.flush();
+            h.req.respell_prompt();
+            CHECK(h.req.n == 6);
+            CHECK(h.rt.cur == std::vector<int64_t>({10, 11, 1, 2, 4, 5}));
+        }
+        std::filesystem::remove_all(dir, ec);
     }
     if (g_fail) return 1;
     std::printf("respell_bound_test: ok\n");

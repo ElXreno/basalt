@@ -14,28 +14,33 @@ const std::vector<int32_t>* Runtime::idle_ids(int b) const {
 std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media) const {
     std::vector<SlotMeet> out(bs.size());
     const auto bytes = [this](int32_t id) { return token_bytes(id); };
+    const bool respell = !media && text_tokenizer_note.empty();
     for (size_t b = 0; b < bs.size(); ++b) {
         const std::vector<int32_t>* h = idle_ids((int) b);
         if (h == nullptr) continue;
         out[b].held = (int64_t) h->size();
         const int64_t n = (int64_t) prompt.size();
         const int64_t shared = shared_start(prompt.data(), n, h->data(), (int64_t) h->size());
-        int64_t match = slot_cover(prompt.data(), n, h->data(), (int64_t) h->size(), shared,
-                                   !media && text_tokenizer_note.empty(), bytes);
-        // a checkpoint the prompt continues: the slot's canonical history, past the reply the model wrote in tokens
-        // the client never sends back (its thinking), so the ids part but the bytes of the reply do not.  Counted only
-        // inside what the slot's ids share, so a system prompt both conversations start with names neither.
+        int64_t match = slot_cover(prompt.data(), n, h->data(), (int64_t) h->size(), shared, respell, bytes);
         const auto& cks = b == 0 && slot0_solo() && live_ok && !live.empty() ? checks : bs[b].checks;
+        int64_t matched_ck = 0;
         for (const ConvCheckpoint& c : cks) {
             const int64_t cl = (int64_t) c.ids.size();
-            if (cl > match && cl <= shared && cl < n &&
-                basalt::core::conversation_ids_equal(c.ids.data(), c.ids.size(), prompt.data()))
+            if (cl <= match) continue;
+            const bool exact = cl < n && cl <= shared &&
+                               basalt::core::conversation_ids_equal(c.ids.data(), c.ids.size(), prompt.data());
+            const bool respelled = !exact && respell && c.imgs.empty() &&
+                                   meet_held(prompt.data(), n, c.ids.data(), cl, true, bytes).held == cl;
+            if (exact || respelled) {
                 match = cl;
+                matched_ck = cl;
+            }
         }
-        out[b].match = match;
-        out[b].turn = !media && match > 0 && match < out[b].held &&
-                      (basalt::core::conversation_keeps_latest_turn(cks, match) ||
-                       basalt::core::conversation_keeps_anchor(cks, match));
+        const int64_t turn_at = matched_ck > 0 ? matched_ck : match;
+        out[b].match = n > 0 ? std::min(match, n - 1) : 0;
+        out[b].turn = !media && turn_at > 0 && turn_at < out[b].held &&
+                      (basalt::core::conversation_keeps_latest_turn(cks, turn_at) ||
+                       basalt::core::conversation_keeps_anchor(cks, turn_at));
     }
     return out;
 }

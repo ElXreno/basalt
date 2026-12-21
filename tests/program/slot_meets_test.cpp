@@ -138,8 +138,36 @@ void test_trim_waits_for_read() {
     CHECK(rt.checks.size() == 2);
 }
 
+void test_slot_meets_respelled_checkpoint() {
+    basalt::program::CommonOptions opts{};
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    const std::string vocab_json = "{\"a\":1,\"b\":2,\"ab\":3,\"<end>\":4,\"\\n\":5,\"c\":6,\"<sys>\":10,\"hi\":11}";
+    const std::string types = "[1,1,1,1,1,1,1,1,1,1,1,1]";
+    std::string err;
+    CHECK(rt.text_tokenizer.load(vocab_json, "", types, err));
+    rt.bs.resize(1);
+    rt.bs[0].cached = true;
+    rt.bs[0].ids = {10, 11, 1, 2, 4, 6};
+    rt.bs[0].checks = {
+        make_cp(ConvCheckpoint::kRoot, {10, 11}),
+        make_cp(ConvCheckpoint::kTurnEnd, {10, 11, 1, 2, 4}),
+    };
+    auto m = rt.slot_meets({10, 11, 3, 4, 5, 5}, /*media=*/false);
+    CHECK(m.size() == 1);
+    CHECK(m[0].match == 5 && m[0].held == 6 && m[0].turn);
+    auto mshort = rt.slot_meets({10, 11, 3, 4, 5}, /*media=*/false);
+    CHECK(mshort[0].match == 4 && mshort[0].held == 6 && mshort[0].turn);
+    auto mm = rt.slot_meets({10, 11, 3, 4, 5, 5}, /*media=*/true);
+    CHECK(mm[0].match == 2 && mm[0].held == 6 && !mm[0].turn);
+}
+
 int main() {
     test_slot_meets_turn();
+    test_slot_meets_respelled_checkpoint();
     test_trim_waits_for_read();
     if (g_fail) return 1;
     std::printf("slot_meets_test: ok\n");

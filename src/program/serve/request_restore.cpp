@@ -26,67 +26,93 @@ bool Request::starts_with(const std::vector<int32_t>& pre, const std::vector<Img
 void Request::respell_prompt() {
     if (geni || ppl != nullptr || !runtime_.text_tokenizer_note.empty()) return;
     const auto bytes = [this](int32_t id) { return runtime_.token_bytes(id); };
-    const std::vector<int32_t>* best = nullptr;
+    const int32_t* best_data = nullptr;
+    int64_t best_len = 0;
     HeldMeet meet;
     std::string from;
     const int64_t first_image = runtime_.req_imgs.empty() ? -1 : runtime_.req_imgs.front().start;
     const int64_t ctx = runtime_.admit_slot >= 0 ? runtime_.slot_context(runtime_.admit_slot) : runtime_.o.max_context;
     long long& want = runtime_.admit_slot >= 0 ? runtime_.admit_max_new : max_new;
     int64_t best_cap = 0;
-    HeldMeet left;            // the longest spelling the cells alone left
+    HeldMeet left;
     std::string left_from;
-    const auto offer = [&](const std::vector<int32_t>& held, const auto& name) {
-        if ((int64_t) held.size() <= meet.held) return false;
-        const HeldMeet m = meet_held(ids32.data(), n, held.data(), (int64_t) held.size(), true, bytes);
+    const auto offer = [&](const int32_t* held, int64_t held_len, const auto& name) {
+        if (held_len <= meet.held) return false;
+        const HeldMeet m = meet_held(ids32.data(), n, held, held_len, true, bytes);
         const RespellRefusal refusal = respell_refusal(m, meet, n, want, ctx, req_clip, first_image, runtime_.admit_backed);
         if (refusal == RespellRefusal::PastCells && m.held > left.held) {
             left = m;
             left_from = name();
         }
         if (refusal != RespellRefusal::Eligible) return false;
-        respell_offer(m, n, want, ctx, req_clip, first_image, runtime_.admit_backed, meet, best_cap);   // Eligible past the check above: commits meet and best_cap
-        best = &held;
+        respell_offer(m, n, want, ctx, req_clip, first_image, runtime_.admit_backed, meet, best_cap);
+        best_data = held;
+        best_len = held_len;
         from = name();
         return true;
+    };
+    const auto offer_vec = [&](const std::vector<int32_t>& held, const auto& name) {
+        return offer(held.data(), (int64_t) held.size(), name);
     };
     const auto slot_name = [](int slot) {
         return [slot] { return slot < 0 ? std::string("the live conversation") : "slot " + std::to_string(slot); };
     };
     if (runtime_.live_ok && runtime_.live_imgs.empty() && runtime_.cvec_cached == want_cvec)
-        offer(runtime_.live, slot_name(own_slot));
-    // the live chain's checkpoints: a prompt that leaves the conversation at an earlier turn (a client's fork that
-    // shares its history up to there) meets one of them, not the live end
+        offer_vec(runtime_.live, slot_name(own_slot));
     if (runtime_.cvec_cached == want_cvec)
         for (const ConvCheckpoint& c : runtime_.checks)
-            if (c.imgs.empty()) offer(c.ids, [&] { return "a checkpoint of " + slot_name(own_slot)(); });
+            if (c.imgs.empty()) offer_vec(c.ids, [&] { return "a checkpoint of " + slot_name(own_slot)(); });
     if (!in_slot && runtime_.slots_share_cells())
         for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
             const BSlot& sl = runtime_.bs[(size_t) b];
-            if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && sl.imgs.empty()) offer(sl.ids, slot_name(b));
+            if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && sl.imgs.empty()) offer_vec(sl.ids, slot_name(b));
         }
-    // the parked tiers: the RAM cache's entries stay put until the restore below takes one; a stored conversation's
-    // ids live under the disk store's lock, so the one that meets the prompt is copied out
+    if (runtime_.slots_copy_checkpoints()) {
+        for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
+            const BSlot& sl = runtime_.bs[(size_t) b];
+            if (b == own_slot || (!sl.active && !sl.cached) || sl.cvec != want_cvec) continue;
+            for (const ConvCheckpoint& c : sl.checks)
+                if (c.imgs.empty() && runtime_.slot_copy_possible(b, (int64_t) c.ids.size()))
+                    offer_vec(c.ids, [&] { return "a checkpoint of " + slot_name(b)(); });
+        }
+        if (in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec)
+            for (const ConvCheckpoint& c : solo_book.checks)
+                if (c.imgs.empty() && runtime_.slot_copy_possible(0, (int64_t) c.ids.size()))
+                    offer_vec(c.ids, [&] { return "a checkpoint of " + slot_name(0)(); });
+    }
     runtime_.conversations->each_live_ids(want_cvec, [&](const std::vector<int32_t>& held) {
-        offer(held, [] { return std::string("a conversation parked in RAM"); });
+        offer_vec(held, [] { return std::string("a conversation parked in RAM"); });
+    });
+    runtime_.conversations->each_checkpoint_ids(want_cvec, [&](const std::vector<int32_t>& held) {
+        offer_vec(held, [] { return std::string("a checkpoint parked in RAM"); });
     });
     std::vector<int32_t> stored;
-    if (runtime_.disk.enabled())
+    if (runtime_.disk.enabled()) {
         runtime_.disk.each_live_ids(want_cvec, [&](const std::vector<int32_t>& held) {
-            if (offer(held, [] { return std::string("a conversation on disk"); })) {
+            if (offer_vec(held, [] { return std::string("a conversation on disk"); })) {
                 stored = held;
-                best = &stored;
+                best_data = stored.data();
+                best_len = (int64_t) stored.size();
             }
         });
+        runtime_.disk.each_checkpoint_ids(want_cvec, [&](const int32_t* data, size_t len) {
+            if (offer(data, (int64_t) len, [] { return std::string("a checkpoint on disk"); })) {
+                stored.assign(data, data + len);
+                best_data = stored.data();
+                best_len = (int64_t) stored.size();
+            }
+        });
+    }
     if (left.held > meet.held)
         basalt::log::info("basalt serve",
                           "a held spelling of %s was left: the respell grows the prompt to %lld tokens, "
                           "past the %lld the admission backed",
                           left_from.c_str(), (long long) respell_grown(left, n), (long long) runtime_.admit_backed);
-    if (best == nullptr || !respell_before_media(meet, first_image)) return;
+    if (best_data == nullptr || !respell_before_media(meet, first_image)) return;
     const int64_t grown = respell_grown(meet, n);
     want = best_cap;
-    const int64_t at = std::mismatch(best->begin(), best->begin() + std::min<int64_t>((int64_t) best->size(), n), ids32.begin()).first - best->begin();
-    splice_held(best->data(), meet, ids32.data(), n, ids);
+    const int64_t at = std::mismatch(best_data, best_data + std::min<int64_t>(best_len, n), ids32.begin()).first - best_data;
+    splice_held(best_data, meet, ids32.data(), n, ids);
     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
     runtime_.cur = ids;
     basalt::log::info("basalt serve", "prompt kept the ids of %s from token %lld on: the same bytes in other pieces "
