@@ -280,6 +280,7 @@ public:
     /// The caller may read it until those bytes are used for scratch or the loan ends.
     const uint8_t* lent_copy(int layer, int expert, uint64_t untouched) const;
     uint64_t lent_bytes() const { return lent_bytes_; }
+    uint64_t mapped_bytes() const { return cache_.valid() ? (uint64_t) cache_.mapped_bytes() : 0; }
     uint8_t* lent_data() { return lent_bytes_ ? cache_.device_slot(0) + (cache_.mapped_bytes() - lent_bytes_) : nullptr; }
     /// An explicit new --vram-reserve-mib (`mib` < 0: the start's): the one time the size is planned again after the
     /// start. The slots that fit above the new reserve are opened; the response reports them.

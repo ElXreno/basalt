@@ -133,6 +133,19 @@ uint64_t Session::prompt_room_wanted(int64_t tokens) {
     return m_.tier()->closed_wanted(free_b);
 }
 
+bool Session::prompt_room_urgent(int64_t tokens) {
+    if (tokens <= chunk_from() || prompt_->began()) return false;
+    core::ExpertTier* const t = m_.tier();
+    if (!t || !t->partial_lend()) return false;
+    size_t free_b = 0, total_b = 0;
+    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    const uint64_t avail = free_b + t->mapped_bytes();
+    return avail < t->free_floor() + PromptPath::min_double_bytes(g_, m_.context(), m_.stage_slot());
+}
+
 // A prompt piece: passes of chunks (PromptPath::begin sizes them to the piece and the card's room), a short tail in
 // windows of kRows rows (each window's rows kept before the next one).
 model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
