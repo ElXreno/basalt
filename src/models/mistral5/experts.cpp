@@ -175,6 +175,8 @@ struct TierExperts::Impl {
         std::atomic_ref<uint32_t> ring(bell->ring), ticket(bell->ticket), fin(bell->done);
         auto busy = std::chrono::steady_clock::now();
         uint32_t seen = wakes.load(std::memory_order_relaxed), spins = 0;
+        const uint64_t um = basalt::platform::umwait_cycles();
+        const unsigned um_st = um != 0 ? basalt::platform::umwait_state() : 1u;
         for (;;) {
             if (const uint32_t w = ring.load(std::memory_order_acquire)) {
                 const uint32_t visit = ticket.load(std::memory_order_relaxed);
@@ -185,8 +187,15 @@ struct TierExperts::Impl {
                 continue;
             }
             if (stop.load(std::memory_order_relaxed)) return;
-            basalt::platform::cpu_relax();
-            if ((++spins & 63u) != 0) continue;
+            if (um != 0) {
+                basalt::platform::umonitor(&bell->ring);
+                if (ring.load(std::memory_order_acquire) != 0 || stop.load(std::memory_order_relaxed)) continue;
+                basalt::platform::umwait(um_st, basalt::platform::rdtsc() + um);
+                if ((++spins & 15u) != 0) continue;
+            } else {
+                basalt::platform::cpu_relax();
+                if ((++spins & 63u) != 0) continue;
+            }
             const auto now = std::chrono::steady_clock::now();
             if (const uint32_t wk = wakes.load(std::memory_order_acquire); wk != seen) {
                 seen = wk;

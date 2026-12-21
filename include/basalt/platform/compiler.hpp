@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define BASALT_ARCH_X86 1
@@ -103,6 +104,68 @@ inline void cpu_relax() {
 #else
     __asm__ volatile("isb");
 #endif
+}
+
+inline bool cpu_has_waitpkg() {
+#if !defined(BASALT_ARCH_X86)
+    return false;
+#else
+    unsigned r[4];
+    cpuid(0, 0, r);
+    if (r[0] < 7u) return false;
+    cpuid(7, 0, r);
+    return ((r[2] >> 5) & 1u) != 0;
+#endif
+}
+
+inline void umonitor(const volatile void* addr) {
+#if !defined(BASALT_ARCH_X86)
+    (void) addr;
+#elif defined(_MSC_VER) && !defined(__clang__)
+    _umonitor(const_cast<void*>(addr));
+#else
+    __asm__ volatile(".byte 0xf3, 0x0f, 0xae, 0xf0" ::"a"(addr) : "memory");
+#endif
+}
+
+inline void umwait(unsigned state, uint64_t deadline) {
+#if !defined(BASALT_ARCH_X86)
+    (void) state;
+    (void) deadline;
+#elif defined(_MSC_VER) && !defined(__clang__)
+    _umwait(state, deadline);
+#else
+    __asm__ volatile(".byte 0xf2, 0x0f, 0xae, 0xf1" ::"c"(state), "a"((uint32_t) deadline),
+                     "d"((uint32_t) (deadline >> 32))
+                     : "memory", "cc");
+#endif
+}
+
+inline uint64_t rdtsc() {
+#if defined(BASALT_ARCH_X86)
+    return __rdtsc();
+#else
+    return 0;
+#endif
+}
+
+inline uint64_t umwait_cycles() {
+    static const uint64_t c = []() -> uint64_t {
+        if (!cpu_has_waitpkg()) return 0;
+        const char* e = std::getenv("BASALT_POOL_UMWAIT");
+        if (!e || !*e) return 50000ull;
+        const long long v = std::atoll(e);
+        return v > 0 ? (uint64_t) v : 0ull;
+    }();
+    return c;
+}
+
+inline unsigned umwait_state() {
+    static const unsigned s = [] {
+        const char* e = std::getenv("BASALT_POOL_UMWAIT_C02");
+        return e && *e == '1' ? 0u : 1u;
+    }();
+    return s;
 }
 
 /// After the host's stores to memory another agent reads (a GPU kernel polling page-locked RAM, a pool worker), before
