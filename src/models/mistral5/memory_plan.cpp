@@ -7,6 +7,7 @@
 #include "basalt/core/alloc_granule.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/ram_load.hpp"
+#include "basalt/core/vmm.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/mx_vhead.hpp"
 #include "basalt/model/memory_plan.hpp"
@@ -399,8 +400,6 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const uint64_t slot = expert_slot(experts);
     const uint64_t free_b = c.free > c.weights ? c.free - c.weights : 0;
     if (!p.why.empty()) {
-    } else if (req.kv_floor != 0) {
-        p.why = "mistral5: --kv-pool N|full: the pool holds one conversation of the context and the slots' state; no floor";
     } else if (want < 1024 || (g.context_length > 0 && want > g.context_length)) {
         p.why = "mistral5: --max-context " + std::to_string(want) + " is outside 1,024 .. " + std::to_string(g.context_length);
     } else if (c.weights > c.free) {
@@ -426,6 +425,20 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     t.beside_homes = r.beside_homes;
     t.modules = r.modules;
     t.caches = r.caches;
+    if (p.why.empty() && req.kv_floor) {
+        const uint64_t gran = core::vmm::supported() ? core::vmm::granularity() : 0;
+        if (!gran) {
+            p.why = "--kv-pool " + core::kv_floor_text(req.kv_floor) + " needs the driver's virtual memory management";
+        } else {
+            const auto shape = kv_floor_shape(g, kv, mtp, sz, want, gran, reserve.mib, experts);
+            std::vector<model::KvFloorLaid> laid;
+            p.why = model::plan_kv_floor(req.kv_floor, {{shape, free_b, sz.pool, sz.graphs, 0}}, laid);
+            if (p.why.empty()) {
+                model::lay_kv_floor(c, laid.front(), &t);
+                t.caches = t.kv_floor_one_conv;
+            }
+        }
+    }
     t.vram_floor = c.reserve;
     t.cap = req.expert_cache > 0 ? req.expert_cache / layers : -1;
     platform::HostMemory hm;
