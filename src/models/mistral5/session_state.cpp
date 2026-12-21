@@ -355,4 +355,36 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
     return {};
 }
 
+bool Session::can_copy_cells_from(const model::ModelSession& from, int64_t positions) const {
+    if (!copies_cells() || positions <= 0 || positions > m_.context()) return false;
+    const auto* f = dynamic_cast<const Session*>(&from);
+    return f != nullptr && &f->m_ == &m_ && f != this && !f->stale_ && f->backed_ >= positions &&
+           f->cs_ == cs_ && cs_ > 0;
+}
+
+model::Result Session::copy_cells_from(model::ModelSession& from, int64_t positions) {
+    if (!can_copy_cells_from(from, positions))
+        return {model::Status::Error, "mistral5: source slot cannot copy cells"};
+    auto& f = static_cast<Session&>(from);
+    if (cudaStreamSynchronize(f.stream_) != cudaSuccess || cudaStreamSynchronize(stream_) != cudaSuccess) {
+        cudaGetLastError();
+        return {model::Status::Error, "mistral5: syncing slot stream failed"};
+    }
+    kv_trim(0);
+    if (model::Result b = ensured(positions); !b.ok()) return b;
+    if (cudaMemcpyAsync(cells_, f.cells_, (size_t) positions * (size_t) cs_, cudaMemcpyDeviceToDevice, stream_) != cudaSuccess ||
+        cudaStreamSynchronize(stream_) != cudaSuccess) {
+        cudaGetLastError();
+        return {model::Status::Error, "mistral5: copying slot cells failed"};
+    }
+    if ((int64_t) f.hist_.size() >= positions)
+        hist_.assign(f.hist_.begin(), f.hist_.begin() + (ptrdiff_t) positions);
+    win_pos_ = positions;
+    win_rows_ = 0;
+    mtp_next_ = m_.mtp() && positions > 0 ? positions - 1 : 0;
+    head_rows_ = 0;
+    stale_ = false;
+    return {};
+}
+
 }  // namespace basalt::models::mistral5
