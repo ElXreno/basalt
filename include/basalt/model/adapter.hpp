@@ -698,6 +698,7 @@ public:
     virtual bool blas_own_workspaces() const { return false; }
     /// Requested CUDA stack bytes per thread; zero leaves the driver default alone.
     virtual size_t kernel_stack_limit_bytes() const { return 0; }
+    virtual bool blocking_sync() const { return false; }
     /// What the model runs with several cards: the most cards each mode takes, 0 for a mode it does not run.
     virtual program::GpuModes gpu_modes() const = 0;
     virtual TokenNames token_names() const = 0;

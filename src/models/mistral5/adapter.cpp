@@ -71,6 +71,7 @@ public:
     int max_slots() const override { return basalt::kernels::kWindowSegsMax; }   // segments of one batch window; a round of more rows runs several windows
     // every slot's cells and state come from the model's KV pool (session_state.cpp)
     bool pooled_slots(const program::CommonOptions&) const override { return true; }
+    bool blocking_sync() const override { return true; }
     // a prompt reads alone or between the slots' windows: its path lends the expert tier the windows read
     bool reads_beside(const program::CommonOptions&) const override { return false; }
     // --kv: the sparse attention's caches, the release's FP8 rows or int8 rows of the same size

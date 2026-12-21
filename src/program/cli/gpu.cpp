@@ -53,7 +53,13 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
         gc.diag_cut = o.diag_gpu_cut;
         gc.diag_same = o.diag_gpu_same;
         gc.main_first = adapter != nullptr && adapter->gpu_modes().split_main_first;
+        const bool blocking = !o.gpu_plan && adapter != nullptr && adapter->blocking_sync();
         for (size_t d = 0; d < choice.cards.size(); ++d) {
+            if (blocking) {
+                if (cudaSetDevice((int) d) != cudaSuccess ||
+                    cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync | cudaDeviceMapHost) != cudaSuccess)
+                    (void) cudaGetLastError();
+            }
             const int i = choice.cards[d];
             basalt::model::GpuCards::Card c;
             c.device = (int) d;
@@ -67,6 +73,7 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
             gc.cards.push_back(c);
             chosen_cards.push_back(c.info);
         }
+        if (blocking && choice.cards.size() > 1) (void) cudaSetDevice(0);
         return true;
     };
     if (choice.error.empty() && !o.peer_reserves_mib.empty()) {
