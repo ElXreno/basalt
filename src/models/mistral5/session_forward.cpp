@@ -4,6 +4,7 @@
 
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
+#include "basalt/kernels/abl_proj.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -424,6 +425,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         const BlockWeights& b = blocks[bi];
         if (b.b.kind == Kind::Mlp) {
             ffn(b, b.up, b.down);
+            bk::abl_proj_rows(w.upd, E, rows, b.b.block, stream_, 1);
             pend = {w.upd, nullptr, b.ffn.write, b.ffn.retain};
             continue;
         }
@@ -477,14 +479,17 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         }
         if (b.b.kind == Kind::Gdp) gdp(w, b, rows, window, xq != nullptr);
         else sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd, xq != nullptr, b.state);
+        bk::abl_proj_rows(w.upd, E, rows, b.b.block, stream_, 0);
         pend = {w.upd, nullptr, b.attn.write, b.attn.retain};
         if (b.moe.layer < 0) continue;
         ffn(b, b.moe.sh_up, b.moe.sh_down);
+        bk::abl_proj_rows(w.upd, E, rows, b.b.block, stream_, 1);
         if (fork) {
             cudaStreamWaitEvent(stream_, join_ev_, 0);
             if (overlap) bk::pdl_state().plain = 1;   // the next residual reads both streams
             else finish();
         }
+        bk::abl_proj_rows(w.routed, E, rows, b.b.block, stream_, 1);
         pend = {w.upd, w.routed, b.ffn.write, b.ffn.retain};
     }
     if (only_block >= 0) {

@@ -15,6 +15,7 @@
 #include "basalt/core/ram_load.hpp"
 #include "basalt/core/start_refusal.hpp"
 #include "basalt/core/tier_policy.hpp"
+#include "basalt/kernels/abl_proj.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -126,9 +127,11 @@ Mistral5Model::~Mistral5Model() {
         if (dctx_host_) cudaFreeHost(dctx_host_);
         if (embd_host_) cudaFreeHost(embd_host_);
         if (fd_ >= 0) platform::close_fd(fd_);
+        kernels::abl_proj_clear();
         return;
     }
     if (stream_[0]) cudaStreamSynchronize(stream_[0]);
+    kernels::abl_proj_clear();
     batch_[0].reset();
     prompt_.reset();
     for (cudaEvent_t e : {fork_ev_[0], join_ev_[0]})
@@ -381,6 +384,13 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     const Geometry& g = pack_.geo;
     local_geo_ = g;
     auto fail = [&](const std::string& e) { return model::Result{model::Status::Error, "mistral5: " + e}; };
+    if (!req.abl_proj.empty()) {
+        std::string as, ae;
+        if (!kernels::abl_proj_load(req.abl_proj, g.n_embd, as, ae)) return fail(ae);
+        basalt::log::info("basalt mistral5", "abl_proj: %s", as.c_str());
+    } else {
+        kernels::abl_proj_clear();
+    }
     const bool tensor = req.gpus.cards.size() > 1 && req.gpus.mode == program::GpuMode::Tensor;
     if (req.gpus.cards.size() > 1 && req.gpus.mode != program::GpuMode::Peer && !tensor)
         return fail("a second card runs in --gpu-mode peer or --gpu-mode tensor");

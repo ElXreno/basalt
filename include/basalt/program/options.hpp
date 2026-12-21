@@ -120,6 +120,7 @@ struct CommonOptions {
     /// planned start replaces holds it now)
     std::vector<GpuReclaim> plan_reclaim;
     std::string arch;                  ///< the --model file's architecture
+    std::string abl_proj;
     std::string ppl_base, ppl_out;     ///< --ppl-base, --ppl-out
     std::string model_name;            ///< the pack's community-row name from the model registry (empty when unknown), for --gpu-plan
     std::string quality_flags;         ///< the flags the quality gate starts this model with, for --gpu-plan

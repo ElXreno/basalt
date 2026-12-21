@@ -19,6 +19,7 @@ enum class Kind : int { Gdp, Sdsa, Mlp };
 /// the sublayer index the pack names its tensors by (blk.<layer>.*).
 struct Block {
     int layer = 0;
+    int block = 0;
     Kind kind = Kind::Gdp;
     int moe = -1;   ///< the MoE layer's index among the experts' layers (-1: none)
 };

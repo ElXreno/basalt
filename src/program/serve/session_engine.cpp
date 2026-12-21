@@ -1,6 +1,7 @@
 // src/program/serve/session_engine.cpp - the session server's start: its model and slots, the info lines, the memory
 // commands, and run_session.
 #include "session_runtime.hpp"
+#include <cstdlib>
 
 namespace basalt::program::serve {
 
@@ -30,8 +31,19 @@ int SessionRuntime::init_before_input() {
         const auto t0 = Clock::now();
         std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
         if (const std::string rope = basalt::model::rope_flag_words(o.rope); !rope.empty()) text += " " + rope;
-        const uint64_t identity = basalt::core::conversation_store_hash_file(
+        if (!o.abl_proj.empty()) text += " abl_proj=" + o.abl_proj;
+        uint64_t identity = basalt::core::conversation_store_hash_file(
             o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
+        if (!o.abl_proj.empty()) {
+            std::string abl_path = o.abl_proj;
+            const size_t c = o.abl_proj.rfind(':');
+            if (c != std::string::npos && c + 1 < o.abl_proj.size()) {
+                char* end = nullptr;
+                (void) std::strtof(o.abl_proj.c_str() + c + 1, &end);
+                if (end != nullptr && *end == '\0') abl_path = o.abl_proj.substr(0, c);
+            }
+            identity = basalt::core::conversation_store_hash_file(abl_path, identity);
+        }
         std::string de;
         disk.set_row_cells(session().disk_row_cells());
         if (o.prompt_cache <= 0) {

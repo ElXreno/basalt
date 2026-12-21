@@ -272,6 +272,8 @@ control-vector-scaled.doc = {type = "`FILE:SCALE[,...]`", default = "off", text 
 control-vector.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
 control-vector.help_in = "control-vector-scaled"
 control-vector.doc = {type = "file", default = "off", text = "Flash-Next only. A vector at scale 1."}
+abl-proj.flag = {value = "FILE[:SCALE]", type = "string", models = ["mistral5"]}
+abl-proj.help = "runtime low-rank projection y -= s Q (Q^T y) on attention and FFN outputs (safetensors/ABLQ/ABL2/ABL3/ABL4/ABL5)"
 control-vector-layer-range.flag = {value = "A B", form = "two", parts = ["start", "end"], type = "custom", models = ["qwen4exp"]}
 control-vector-layer-range.help = "the layers it follows (inclusive; default 1 .. the last)"
 control-vector-layer-range.doc = {type = "`A B`", default = "1 to last layer", text = "Flash-Next only. Layers it applies to, inclusive."}
