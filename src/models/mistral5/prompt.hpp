@@ -73,6 +73,7 @@ public:
     static uint64_t buffer_bytes(const Geometry& g, int64_t context, int rows);
     /// The free device bytes held for at least kHomeChunk rows' buffers and margin (wider chunks use extra room).
     static uint64_t reserve_bytes(const Geometry& g, int64_t context);
+    static uint64_t min_double_bytes(const Geometry& g, int64_t context, uint64_t stage_slot);
 
     /// Before a read of `rows` more rows: the tier lends the room, the buffers (for up to kMaxChunk of them) and the
     /// staging open and the experts' tables are written. Nothing when already begun with buffers that wide.
@@ -143,8 +144,9 @@ private:
     void plan_rows(int rows, cudaStream_t st);
     prefill::mxfp8::Product one(const Mx8& m, const void* act, int rows) const;
     void issue(int l, int rows);
+    int stage_buf(int l) const { return single_stage_ ? 0 : (l & 1); }
     size_t staging_half_bytes() const { return (size_t) stage_n_ * m_.stage_slot() + 4096; }
-    size_t staging_bytes() const { return 2 * staging_half_bytes(); }
+    size_t staging_bytes() const { return (single_stage_ ? 1 : 2) * staging_half_bytes(); }
     cudaError_t alloc_all();
     void free_all();
     uint64_t work_bytes(int R) const;
@@ -171,6 +173,7 @@ private:
     const void** dn_ptrs_ = nullptr;
     uint8_t* staging_[2] = {};
     int stage_n_ = 0;
+    bool single_stage_ = false;
     struct Staged {
         int k;
         const uint8_t* host;      // null: homed on a second card (gpu-mode peer), copied in through bounce_
