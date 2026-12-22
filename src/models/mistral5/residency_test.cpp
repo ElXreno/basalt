@@ -9,6 +9,7 @@ namespace {
 using basalt::models::mistral5::ResidencyState;
 using basalt::models::mistral5::append_batch_graph_key;
 using basalt::models::mistral5::single_window_graph_key;
+using basalt::models::mistral5::single_window_graph_keys;
 
 int g_fail = 0;
 
@@ -162,6 +163,8 @@ int main() {
                 const uint64_t v = single_window_graph_key(keys, false, head, rows, true);
                 check(v != a && v != b && v != single_window_graph_key(keys, true, head, rows, true),
                       "single-window bit 15 distinguishes the two-stage head without collision");
+                check(single_window_graph_keys(a) == keys && single_window_graph_keys(b) == keys && single_window_graph_keys(v) == keys,
+                      "single_window_graph_keys extracts exact keys bucket regardless of residency and vhead bits");
             }
         }
     }
