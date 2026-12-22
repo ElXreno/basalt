@@ -25,6 +25,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     const bool tail = rows <= chunk_from();
     if (!windows && !tail && !prompt_->begin(stream_, rows, windows, err)) return false;
     if (windows || tail) {
+        prompt_->windows_ran();
         rows = std::min(kRows, rows);
         if (embeds && cudaMemcpyAsync(w_.hn, embeds, (size_t) rows * E * 4, cudaMemcpyHostToDevice, stream_) != cudaSuccess) {
             err = "cannot copy the picture's rows";
@@ -35,6 +36,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     // a pass of S chunks of R rows, run block by block so that each layer's staged experts serve every chunk of it; a
     // chunk's rows, states and caches go as they would one chunk after the other
     const int R = prompt_->chunk_rows();
+    if (prompt_->routed()) rows = std::min(rows, R);   // a chunk at a time: nothing is copied in for more than one
     const int S = pass_chunks(rows, R, prompt_->pass_cap(), prompt_->tail_stream_rows(), kRows);   // (a window-sized tail uses the window kernels)
     rows = std::min(rows, S * R);
     Work& w = prompt_->work();
@@ -72,11 +74,10 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             }
         }
         prompt_->hold(false);
-        if (stopped) {
-            cudaStreamSynchronize(stream_);
+        if (stopped) {   // the next layers' copies may still be on their way to the staging: close the path
             prompt_->use(0);
             rows = 0;
-            return true;
+            return prompt_end(err);
         }
         for (int s = 0; s < S; ++s) {
             prompt_->use(s);
@@ -168,6 +169,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     m_.draft_ctx(r.tokens, r.n_tokens, -1, stream_);   // the prompt's tokens the draft vocabulary lacks
     int done = 0;
     bool windows = false;
+    prompt_->judge_routed();
     // a short last piece past the window tail rides in the read's last pass as one more chunk (PromptPath::ride)
     const int last = r.n_tokens % PromptPath::kMaxChunk;
     prompt_->ride(r.n_tokens > last && last > chunk_from() && last <= PromptPath::kTailRides ? last : 0);
@@ -282,6 +284,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     hist_.resize((size_t) std::min<int64_t>(pos, (int64_t) hist_.size()));
     const int E = g_.n_embd;
     bool windows = false;
+    prompt_->judge_routed();
     prompt_->ride(0);   // a picture's rows are chunks of their own
     for (int t0 = 0; t0 < n_rows;) {
         int n = std::min(PromptPath::kMaxChunk, n_rows - t0);
