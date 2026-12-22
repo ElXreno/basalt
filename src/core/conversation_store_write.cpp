@@ -4,6 +4,7 @@
 
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
 
 #include <algorithm>
@@ -438,7 +439,8 @@ void ConversationStore::writer() {
         } catch (const std::bad_alloc&) {}
         basalt::platform::unlock_file(writer_lock_);
         lk.unlock();
-        job.reset();   // its image's RAM is free before a flush returns
+        job.reset();
+        basalt::platform::release_free_heap();
         lk.lock();
         busy_ = false;
         idle_.notify_all();

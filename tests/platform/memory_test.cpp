@@ -98,15 +98,48 @@ int ram_reserve_cases() {
         std::printf("ram guard exhausted Windows memory -> %s\n", critical ? "critical" : "not critical   <-- WRONG");
         fail |= !critical;
     }
-    // Reclaimable host allocations: small, threshold, large, and zero-byte round-trips.
     for (size_t n : {size_t{0}, size_t{4096}, kReclaimableAllocThreshold, size_t{16} << 20}) {
         auto* buf = static_cast<uint8_t*>(alloc_reclaimable(n));
         if (n == 0) { fail |= buf != nullptr; continue; }
         if (!buf) { fail = 1; continue; }
+        if (n >= (size_t{2} << 20) && hugepages_on_request()) {
+            fail |= (reinterpret_cast<uintptr_t>(buf) % (size_t{2} << 20)) != 0;
+        }
         buf[0] = 0xA5; buf[n - 1] = 0x5A;
         fail |= buf[0] != 0xA5 || buf[n - 1] != 0x5A;
         free_reclaimable(buf, n);
     }
+#if defined(__linux__)
+    {
+        auto read_rss_bytes = []() -> uint64_t {
+            std::ifstream in("/proc/self/statm");
+            uint64_t vsz = 0, rss = 0;
+            const long ps = sysconf(_SC_PAGE_SIZE);
+            if (!(in >> vsz >> rss) || ps <= 0) return 0;
+            return rss * (uint64_t) ps;
+        };
+        constexpr size_t kSeg = size_t{16} << 20;
+        constexpr int kCount = 4;
+        const uint64_t rss_before = read_rss_bytes();
+        std::vector<uint8_t*> ptrs;
+        ptrs.reserve(kCount);
+        for (int i = 0; i < kCount; ++i) {
+            auto* p = static_cast<uint8_t*>(alloc_reclaimable(kSeg));
+            if (!p) { fail = 1; break; }
+            std::memset(p, (uint8_t) (i + 1), kSeg);
+            ptrs.push_back(p);
+        }
+        const uint64_t rss_peak = read_rss_bytes();
+        for (uint8_t* p : ptrs) free_reclaimable(p, kSeg);
+        const uint64_t rss_after = read_rss_bytes();
+        const bool grew = rss_peak >= rss_before + (uint64_t) (kCount - 1) * kSeg;
+        const bool reclaimed = rss_after <= rss_before + (uint64_t{8} << 20);
+        std::printf("reclaimable mmap rss: before=%llu MiB peak=%llu MiB after=%llu MiB -> %s\n",
+                    (unsigned long long) (rss_before >> 20), (unsigned long long) (rss_peak >> 20),
+                    (unsigned long long) (rss_after >> 20), (grew && reclaimed) ? "ok" : "WRONG");
+        fail |= !(grew && reclaimed);
+    }
+#endif
     return fail;
 }
 // Host reserve vs cgroup ceiling: --ram-reserve-mib applies to host RAM while a finite cgroup keeps at most the

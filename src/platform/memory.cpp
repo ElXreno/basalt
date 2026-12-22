@@ -627,12 +627,55 @@ void* alloc_region(uint64_t bytes, RegionBacking& got, std::string& note, const 
     return p;
 }
 
+#if !defined(_WIN32)
+namespace {
+size_t reclaimable_page_size() {
+    static const size_t page = [] {
+        const long ps = sysconf(_SC_PAGE_SIZE);
+        return ps > 0 ? (size_t) ps : (size_t) 4096;
+    }();
+    return page;
+}
+
+size_t reclaimable_map_bytes(size_t bytes) {
+    const size_t page = reclaimable_page_size();
+    if (bytes > SIZE_MAX - (page - 1)) return 0;
+    return (bytes + page - 1) & ~(page - 1);
+}
+}  // namespace
+#endif
+
 void* alloc_reclaimable(size_t bytes) {
     if (bytes == 0) return nullptr;
 #if defined(_WIN32)
     if (bytes >= kReclaimableAllocThreshold) {
         void* p = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
         if (!p) throw std::bad_alloc();
+        return p;
+    }
+#else
+    if (bytes >= kReclaimableAllocThreshold) {
+        const size_t page = reclaimable_page_size();
+        const size_t map_bytes = reclaimable_map_bytes(bytes);
+        if (map_bytes == 0) throw std::bad_alloc();
+        constexpr size_t kHugePage = size_t(2) << 20;
+        if (bytes >= kHugePage && kHugePage >= page && (kHugePage % page) == 0 && hugepages_on_request()) {
+            if (map_bytes > SIZE_MAX - kHugePage) throw std::bad_alloc();
+            const size_t padded = map_bytes + kHugePage;
+            void* raw = mmap(nullptr, padded, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (raw == MAP_FAILED) throw std::bad_alloc();
+            const uintptr_t start = (uintptr_t) raw;
+            const uintptr_t aligned = (start + (uintptr_t) kHugePage - 1) & ~(uintptr_t) (kHugePage - 1);
+            if (aligned > start) (void) munmap(raw, (size_t) (aligned - start));
+            const uintptr_t end = aligned + (uintptr_t) map_bytes;
+            const uintptr_t raw_end = start + (uintptr_t) padded;
+            if (raw_end > end) (void) munmap((void*) end, (size_t) (raw_end - end));
+            void* p = (void*) aligned;
+            advise_hugepages(p, map_bytes);
+            return p;
+        }
+        void* p = mmap(nullptr, map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) throw std::bad_alloc();
         return p;
     }
 #endif
@@ -647,7 +690,11 @@ void free_reclaimable(void* p, size_t bytes) noexcept {
         return;
     }
 #else
-    (void) bytes;
+    if (bytes >= kReclaimableAllocThreshold) {
+        const size_t map_bytes = reclaimable_map_bytes(bytes);
+        if (map_bytes != 0) (void) munmap(p, map_bytes);
+        return;
+    }
 #endif
     ::operator delete(p);
 }

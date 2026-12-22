@@ -477,10 +477,7 @@ inline uint64_t capped_commit_available(uint64_t avail_phys, uint64_t avail_comm
 /// Minimum allocation size backed directly by the OS on platforms whose CRT heap retains freed large blocks.
 constexpr size_t kReclaimableAllocThreshold = 256 * 1024;
 
-/// Allocates `bytes` of writable host memory that returns to the OS immediately on `free_reclaimable`.
-/// On Windows, blocks at or above `kReclaimableAllocThreshold` use VirtualAlloc/VirtualFree so releasing parked
-/// conversation buffers returns commit charge instead of stranding it in the CRT heap. Smaller blocks and POSIX
-/// builds (where glibc uses mmap/munmap for large blocks) fall back to `::operator new`.
+/// Allocates `bytes` returned to the OS on `free_reclaimable` (VirtualAlloc/mmap above threshold).
 /// Throws `std::bad_alloc` on failure.
 void* alloc_reclaimable(size_t bytes);
 void free_reclaimable(void* p, size_t bytes) noexcept;
